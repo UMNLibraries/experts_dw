@@ -189,12 +189,12 @@ def refresh_materialized_views(
     method: str = 'C', # We mostly use this function to refresh raw-JSON based views, which require method 'C' (Complete).
     **kwargs,
 ):
-    cursor = conn.cursor()
     params_string = refresh_materialized_views_params_string(
         view_names,
         method=method,
         **kwargs,
     )
+    cursor = conn.cursor()
     cursor.execute(f'BEGIN DBMS_MVIEW.REFRESH({params_string}); END;')
 
 @validate_call(config=pydantic_config)
@@ -202,6 +202,7 @@ def compile_materialized_views(
     conn: oracledb.Connection,
     view_names: str | Annotated[list[str], Field(min_length=1)],
 ):
+    _view_names = view_names if isinstance(view_names, list) else [view_names]
     cursor = conn.cursor()
-    for view_name in view_names:
-        cursor.execute(f"ALTER MATERIALIZED VIEW {view_name} COMPILE")
+    for view_name in _view_names:
+        cursor.execute(f'ALTER MATERIALIZED VIEW {view_name} COMPILE')
