@@ -1,9 +1,13 @@
 from collections.abc import Mapping
-
 import datetime
 import oracledb
+from typing import Annotated
+
+from pydantic import ConfigDict, Field, validate_call, ValidationError
 
 from experts_dw.exceptions import ExpertsDwException
+
+pydantic_config = ConfigDict(arbitrary_types_allowed=True)
 
 type Scalar = datetime.datetime | bool | bytes | float | int | str
 
@@ -134,3 +138,70 @@ def select_unique_essential_dict(
             bind_vars=_bind_vars,
         )
     return dicts[0]
+
+@validate_call
+def refresh_materialized_views_params_string(
+    view_names: str | Annotated[list[str], Field(min_length=1)],
+    *,
+    method: str = 'C', # We mostly use this function to refresh raw-JSON based views, which require method 'C' (Complete).
+    **kwargs,
+) -> str:
+    params = {
+        'list': view_names if isinstance(view_names, list) else [view_names],
+        'method': method,
+        **kwargs,
+    }
+
+    boolean_params = [
+        'atomic_refresh',
+        'nested',
+        'out_of_place',
+        'push_deferred_rpc',
+        'refresh_after_errors',
+        'skip_ext_data',
+    ]
+    binary_integer_params = [
+        'heap_size',
+        'parallelism',
+        'purge_option',
+    ]
+
+    def param_string(param, value):
+        if param == 'list':
+            # value will be a list:
+            return "list => '" + ", ".join(value) + "'"
+        elif param in boolean_params:
+            return f'{param} => ' + ('TRUE' if value else 'FALSE')
+        elif param in binary_integer_params:
+            return f'{param} => ' + ('1' if value else '0')
+        else:
+            return f"{param} => '{value}'"
+
+    return ', '.join([
+        param_string(param, value) for param, value in params.items()
+    ])
+
+@validate_call(config=pydantic_config)
+def refresh_materialized_views(
+    conn: oracledb.Connection,
+    view_names: str | Annotated[list[str], Field(min_length=1)],
+    *,
+    method: str = 'C', # We mostly use this function to refresh raw-JSON based views, which require method 'C' (Complete).
+    **kwargs,
+):
+    cursor = conn.cursor()
+    params_string = refresh_materialized_views_params_string(
+        view_names,
+        method=method,
+        **kwargs,
+    )
+    cursor.execute(f'BEGIN DBMS_MVIEW.REFRESH({params_string}); END;')
+
+@validate_call(config=pydantic_config)
+def compile_materialized_views(
+    conn: oracledb.Connection,
+    view_names: str | Annotated[list[str], Field(min_length=1)],
+):
+    cursor = conn.cursor()
+    for view_name in view_names:
+        cursor.execute(f"ALTER MATERIALIZED VIEW {view_name} COMPILE")

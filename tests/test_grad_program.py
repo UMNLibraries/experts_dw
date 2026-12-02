@@ -1,5 +1,7 @@
 import dotenv_switch.auto
 
+import oracledb
+
 import pytest
 
 from experts_dw import db
@@ -13,13 +15,9 @@ from experts_dw.grad_program import current_year, \
     ExpertsDwGradProgramInvalidYearError
 
 @pytest.fixture
-def connection():
-    with db.cx_oracle_connection() as connection:
-        yield connection
-
-@pytest.fixture
-def cursor(connection):
-    return connection.cursor()
+def conn() -> oracledb.Connection:
+    with db.oracledb_connection() as conn:
+        yield conn
 
 def test_valid_year():
     assert valid_year('00')
@@ -42,8 +40,8 @@ def test_term_table_names():
     with pytest.raises(ExpertsDwGradProgramInvalidYearError):
         table_names = term_table_names(year='bogus')
 
-def test_latest_term_table_name(cursor):
-    assert latest_term_table_name(cursor) in term_table_names(year=current_year()) + term_table_names(year=previous_year())
+def test_latest_term_table_name(conn):
+    assert latest_term_table_name(conn) in term_table_names(year=current_year()) + term_table_names(year=previous_year())
 
 def test_pure_eligible_graduate_program_view_sql():
     assert pure_eligible_graduate_program_view_sql('PS_DWSA_STIX_1229_PR') == f'''

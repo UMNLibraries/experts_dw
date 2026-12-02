@@ -1,38 +1,39 @@
+from collections.abc import Mapping
 from datetime import datetime
 import functools
 import json
-from typing import Any, Callable, MutableMapping, Tuple, TypeVar, cast
 
-import cx_Oracle
+import oracledb
 
 from experts_dw import db
 from experts_dw.exceptions import ExpertsDwException
+from experts_dw.oracledb_helpers import select_scalar, select_list_of_scalars
 from experts_dw.pure_json_collection_meta import ChangeMeta, CollectionMeta
 
 iso_8601_format = '%Y-%m-%dT%H:%M:%S.%f%z'
 
 def document_exists(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuid:str,
-    meta:CollectionMeta,
-    staging:bool=False
+    uuid: str,
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     collection_table_name = meta.staging_table_name if staging else meta.canonical_table_name
-    cursor.execute(
+    count = select_scalar(
+        conn,
         f'SELECT count(*) FROM {collection_table_name} WHERE uuid = :uuid',
-        {'uuid': uuid}
+        {'uuid': uuid},
     )
-    document_count = cursor.fetchone()[0] # Result will be a tuple
-    if document_count > 0:
+    if count and count > 0:
         return True
     else:
         return False
 
 def insert_sql(
     *,
-    meta:CollectionMeta,
-    staging:bool=False
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     collection_table_name = meta.staging_table_name if staging else meta.canonical_table_name
     primary_key_column_names = 'uuid'
@@ -61,112 +62,114 @@ def insert_sql(
     '''
 
 def insert_document(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    document:MutableMapping,
-    meta:CollectionMeta,
-    staging:bool=False
+    document: Mapping,
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     sql = insert_sql(
         meta=meta,
-        staging=staging
+        staging=staging,
     )
+    cursor = conn.cursor()
     cursor.execute(sql, document)
 
 def insert_documents(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    documents:list[MutableMapping],
-    meta:CollectionMeta,
-    staging:bool=False
+    documents: list[Mapping],
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     sql = insert_sql(
         meta=meta,
-        staging=staging
+        staging=staging,
     )
+    cursor = conn.cursor()
     cursor.executemany(sql, documents)
 
 def max_change_history_inserted_date(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:ChangeMeta
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    return select_scalar(
+        conn,
         f'SELECT MAX(inserted) FROM {meta.history_table_name}'
     )
-    return cursor.fetchone()[0] # Result will be a tuple
 
 def max_change_inserted_date(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:ChangeMeta
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    return select_scalar(
+        conn,
         f'SELECT MAX(inserted) FROM {meta.buffer_table_name}'
     )
-    return cursor.fetchone()[0] # Result will be a tuple
 
 def max_pure_version_for_change_history_uuid(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuid:str,
-    meta:ChangeMeta
+    uuid: str,
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    return select_scalar(
+        conn,
         f'SELECT MAX(pure_version) FROM {meta.history_table_name} WHERE uuid = :uuid',
-        {'uuid': uuid}
+        {'uuid': uuid},
     )
-    return cursor.fetchone()[0] # Result will be a tuple
 
 def max_pure_version_for_change_uuid(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuid:str,
-    meta:ChangeMeta
+    uuid: str,
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    return select_scalar(
+        conn,
         f'SELECT MAX(pure_version) FROM {meta.buffer_table_name} WHERE uuid = :uuid',
-        {'uuid': uuid}
+        {'uuid': uuid},
     )
-    return cursor.fetchone()[0] # Result will be a tuple
 
 def change_document_exists(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuid:str,
-    pure_version:str,
-    meta:ChangeMeta
+    uuid: str,
+    pure_version: str,
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    count = select_scalar(
+        conn,
         f'SELECT count(*) FROM {meta.buffer_table_name} WHERE uuid = :uuid AND pure_version = :pure_version',
-        {'uuid': uuid, 'pure_version': pure_version}
+        {'uuid': uuid, 'pure_version': pure_version},
     )
-    document_count = cursor.fetchone()[0] # Result will be a tuple
-    if document_count > 0:
+    if count and count > 0:
         return True
     else:
         return False
 
 def change_history_exists(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuid:str,
-    pure_version:str,
-    meta:ChangeMeta
+    uuid: str,
+    pure_version: str,
+    meta: ChangeMeta,
 ):
-    cursor.execute(
+    count = select_scalar(
+        conn,
         f'SELECT count(*) FROM {meta.history_table_name} WHERE uuid = :uuid AND pure_version = :pure_version',
-        {'uuid': uuid, 'pure_version': pure_version}
+        {'uuid': uuid, 'pure_version': pure_version},
     )
-    history_count = cursor.fetchone()[0] # Result will be a tuple
-    if history_count > 0:
+    if count and count > 0:
         return True
     else:
         return False
 
 def insert_change_sql(
     *,
-    meta:ChangeMeta
+    meta: ChangeMeta,
 ):
     return f'''
         INSERT /*+ ignore_row_on_dupkey_index({meta.buffer_table_name}(uuid, pure_version)) */ 
@@ -189,19 +192,20 @@ def insert_change_sql(
     '''
 
 def insert_change_documents(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    documents:list[MutableMapping],
-    meta:ChangeMeta
+    documents: list[Mapping],
+    meta: ChangeMeta,
 ):
     sql = insert_change_sql(
-        meta=meta
+        meta=meta,
     )
+    cursor = conn.cursor()
     cursor.executemany(sql, documents)
 
 def delete_documents_based_on_changes_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     # Not bothering to check for max(pure_version) here because historically
     # DELETEs have always been the max version.
@@ -215,13 +219,14 @@ def delete_documents_based_on_changes_sql(
     '''
 
 def delete_documents_based_on_changes(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_documents_based_on_changes_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def insert_change_deletes_history_sql(
@@ -249,18 +254,19 @@ def insert_change_deletes_history_sql(
     '''
 
 def insert_change_deletes_history(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = insert_change_deletes_history_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def delete_change_deletes_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         DELETE FROM {meta.change_meta.buffer_table_name}
@@ -269,47 +275,45 @@ def delete_change_deletes_sql(
     '''
 
 def delete_change_deletes(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_change_deletes_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def process_change_deletes(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         delete_documents_based_on_changes(
-            cursor,
+            conn,
             meta=meta,
         )
 
         insert_change_deletes_history(
-            cursor,
+            conn,
             meta=meta,
         )
 
         delete_change_deletes(
-            cursor,
+            conn,
             meta=meta,
         )
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def insert_change_history_matching_previous_uuids_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         MERGE INTO {meta.change_meta.history_table_name} change_history
@@ -343,18 +347,19 @@ def insert_change_history_matching_previous_uuids_sql(
     '''
 
 def insert_change_history_matching_previous_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = insert_change_history_matching_previous_uuids_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def delete_changes_matching_previous_uuids_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         DELETE FROM {meta.change_meta.buffer_table_name}
@@ -375,60 +380,59 @@ def delete_changes_matching_previous_uuids_sql(
     '''
 
 def delete_changes_matching_previous_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_changes_matching_previous_uuids_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def process_changes_matching_previous_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         insert_change_history_matching_previous_uuids(
-            cursor,
+            conn,
             meta=meta,
         )
 
         delete_changes_matching_previous_uuids(
-            cursor,
+            conn,
             meta=meta,
         )
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def truncate_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
+    cursor = conn.cursor()
     cursor.execute(f'TRUNCATE TABLE {meta.staging_table_name}')
 
 def distinct_change_uuids_for_collection(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    cursor.execute(
+    return select_list_of_scalars(
+        conn,
         f'SELECT DISTINCT(uuid) FROM {meta.change_meta.buffer_table_name} WHERE family_system_name = :family_system_name',
-        {'family_system_name': meta.family_system_name}
+        {'family_system_name': meta.family_system_name},
     )
-    return [row[0] for row in cursor.fetchall()]
 
 def insert_change_history_matching_staging_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         MERGE INTO {meta.change_meta.history_table_name} change_history
@@ -451,18 +455,19 @@ def insert_change_history_matching_staging_sql(
     '''
 
 def insert_change_history_matching_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = insert_change_history_matching_staging_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def delete_changes_matching_staging_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         DELETE FROM {meta.change_meta.buffer_table_name}
@@ -472,42 +477,40 @@ def delete_changes_matching_staging_sql(
     '''
 
 def delete_changes_matching_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_changes_matching_staging_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def process_changes_matching_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         insert_change_history_matching_staging(
-            cursor,
+            conn,
             meta=meta,
         )
 
         delete_changes_matching_staging(
-            cursor,
+            conn,
             meta=meta,
         )
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def merge_documents_from_staging_sql(
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         MERGE INTO {meta.canonical_table_name} canonical
@@ -545,13 +548,14 @@ def merge_documents_from_staging_sql(
     '''
 
 def merge_documents_from_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = merge_documents_from_staging_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def delete_documents_matching_previous_uuids_sql(
@@ -577,51 +581,45 @@ def delete_documents_matching_previous_uuids_sql(
     '''
 
 def delete_documents_matching_previous_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_documents_matching_previous_uuids_sql(
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def load_documents_from_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         merge_documents_from_staging(
-            cursor,
+            conn,
             meta=meta,
         )
-
         delete_documents_matching_previous_uuids(
-            cursor,
+            conn,
             meta=meta,
         )
-
         truncate_staging(
-            cursor,
+            conn,
             meta=meta,
         )
-
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def delete_documents_matching_uuids_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    uuids:list[str],
-    meta:CollectionMeta,
-    staging:bool=False
+    uuids: list[str],
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     collection_table_name = meta.staging_table_name if staging else meta.canonical_table_name
     bind_vars = ','.join(f':{i}' for i in range(len(uuids)))
@@ -631,25 +629,24 @@ def delete_documents_matching_uuids_sql(
     '''
 
 def delete_documents_matching_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuids:list[str],
-    meta:CollectionMeta,
-    staging:bool=False
+    uuids: list[str],
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     sql = delete_documents_matching_uuids_sql(
-        cursor,
         uuids=uuids,
         meta=meta,
         staging=staging,
     )
+    cursor = conn.cursor()
     cursor.execute(sql, uuids)
 
 def insert_change_history_matching_uuids_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    uuids:list[str],
-    meta:ChangeMeta,
+    uuids: list[str],
+    meta: ChangeMeta,
 ):
     bind_vars = ','.join(f':{i}' for i in range(len(uuids)))
     return f'''
@@ -671,23 +668,22 @@ def insert_change_history_matching_uuids_sql(
     '''
 
 def insert_change_history_matching_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuids:list[str],
-    meta:ChangeMeta,
+    uuids: list[str],
+    meta: ChangeMeta,
 ):
     sql = insert_change_history_matching_uuids_sql(
-        cursor,
         uuids=uuids,
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql, uuids)
 
 def delete_changes_matching_uuids_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    uuids:list[str],
-    meta:ChangeMeta,
+    uuids: list[str],
+    meta: ChangeMeta,
 ):
     bind_vars = ','.join(f':{i}' for i in range(len(uuids)))
     return f'''
@@ -696,55 +692,49 @@ def delete_changes_matching_uuids_sql(
     '''
 
 def delete_changes_matching_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuids:list[str],
-    meta:ChangeMeta,
+    uuids: list[str],
+    meta: ChangeMeta,
 ):
     sql = delete_changes_matching_uuids_sql(
-        cursor,
         uuids=uuids,
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql, uuids)
 
 def delete_documents_and_changes_matching_uuids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    uuids:list[str],
-    meta:CollectionMeta,
+    uuids: list[str],
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         delete_documents_matching_uuids(
-            cursor,
+            conn,
             uuids=uuids,
             meta=meta,
         )
-
         insert_change_history_matching_uuids(
-            cursor,
+            conn,
             uuids=uuids,
             meta=meta.change_meta,
         )
-
         delete_changes_matching_uuids(
-            cursor,
+            conn,
             uuids=uuids,
             meta=meta.change_meta,
         )
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def research_output_scopus_ids_since_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta, # Enforce this to be research-outputs somehow?
+    meta: CollectionMeta, # Enforce this to be research-outputs somehow?
 ):
     return f'''
         SELECT
@@ -755,21 +745,20 @@ def research_output_scopus_ids_since_sql(
             scopus_id       PATH '$.externalId',
             uuid            PATH '$.uuid',
             external_source PATH '$.externalIdSource',
-            title           PATH '$.title.value',
             type            PATH '$.type.uri',
             NESTED PATH '$.publicationStatuses[*]' COLUMNS (
-              year PATH '$.publicationDate.year',
-              current PATH '$.current',
-              status PATH '$.publicationStatus.uri'
+              pub_year PATH '$.publicationDate.year',
+              pub_current PATH '$.current',
+              pub_status PATH '$.publicationStatus.uri'
             )
           )
         ) ro_json
         WHERE JSON_EXISTS(ro_table.json_document, '$.uuid')
           AND ro_json.external_source = 'Scopus'
           AND ro_json.type LIKE '/dk/atira/pure/researchoutput/researchoutputtypes/contributiontojournal/%'
-          AND ro_json.current = 'true'
-          AND ro_json.status = '/dk/atira/pure/researchoutput/status/published'
-          AND TO_DATE(ro_json.year, 'YYYY') > :published_datetime
+          AND ro_json.pub_current = 'true'
+          AND ro_json.pub_status = '/dk/atira/pure/researchoutput/status/published'
+          AND TO_DATE(ro_json.pub_year, 'YYYY') >= TO_DATE(:published_year, 'YYYY')
           AND (
             ro_table.pure_created >= :created_modified_datetime OR
             ro_table.pure_modified >= :created_modified_datetime
@@ -777,21 +766,20 @@ def research_output_scopus_ids_since_sql(
     '''
 
 def research_output_scopus_ids_since(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    published_datetime:datetime,
-    created_modified_datetime:datetime,
-    meta:CollectionMeta, # Enforce this to be research-outputs somehow?
+    published_year: str,
+    created_modified_datetime: datetime,
+    meta: CollectionMeta, # Enforce this to be research-outputs somehow?
 ):
     sql = research_output_scopus_ids_since_sql(
-        cursor,
         meta=meta,
     )
-    columns = [col[0] for col in cursor.description]
-    cursor.rowfactory = lambda *args: dict(zip(columns, args))
-    cursor.execute(
+    return select_list_of_scalars(
+        conn,
         sql,
-        published_datetime=published_datetime,
-        created_modified_datetime=created_modified_datetime
+        {
+            'published_year': published_year,
+            'created_modified_datetime': created_modified_datetime,
+        },
     )
-    return cursor.fetchall()

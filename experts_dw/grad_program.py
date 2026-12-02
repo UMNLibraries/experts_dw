@@ -4,9 +4,9 @@ import functools
 import re
 from typing import Any, Callable, MutableMapping, Tuple, TypeVar, cast
 
-import cx_Oracle
+import oracledb
 
-from experts_dw.cx_oracle_helpers import select_list_of_scalars
+from experts_dw.oracledb_helpers import select_list_of_scalars
 from experts_dw.exceptions import ExpertsDwException
 
 term_table_prefix: str = 'PS_DWSA_STIX_1'
@@ -38,7 +38,7 @@ def previous_year() -> str:
 
 class ExpertsDwGradProgramInvalidYearError(ValueError, ExpertsDwException):
     '''Raised when the given ``year`` is invalid for a student term table name.'''
-    def __init__(self, year, *args, **kwargs):
+    def __init__(self, year: str, *args, **kwargs):
         super().__init__(f'Invalid year "{year}" for a student term table name', *args, **kwargs)
 
 F = TypeVar('F', bound=Callable[..., Any])
@@ -66,7 +66,7 @@ def validate_year(func: F) -> F:
     return cast(F, wrapper_validate_year)
 
 @validate_year
-def term_table_names(*, year : str = None) -> Tuple[str]:
+def term_table_names(*, year: str = None) -> Tuple[str]:
     '''Returns a tuple of student term table names for the given ``year``.
 
     Args:
@@ -80,18 +80,18 @@ def term_table_names(*, year : str = None) -> Tuple[str]:
     '''
     return tuple(f'{term_table_prefix}{year}{suffix}' for suffix in term_table_suffixes)
 
-def latest_term_table_name(cursor : cx_Oracle.Cursor) -> str:
+def latest_term_table_name(conn: oracledb.Connection) -> str:
     '''Returns the name of the latest student term table name which exists in the OIT Legacy Data Warehouse.
 
     Args:
-        cursor: A database connection with access to the OIT Legacy Data Warehouse.
+        conn: A database connection with access to the OIT Legacy Data Warehouse.
 
     Returns:
         The latest student term table name.
     '''
 
     existing_db_table_names = select_list_of_scalars(
-       cursor,
+       conn,
        f"SELECT table_name FROM all_tables@dweprd.oit WHERE table_name LIKE '{term_table_prefix}%'",
     )
     return next(
@@ -102,7 +102,7 @@ def latest_term_table_name(cursor : cx_Oracle.Cursor) -> str:
         ), None
     )
 
-def pure_eligible_graduate_program_view_sql(term_table_name : str) -> str:
+def pure_eligible_graduate_program_view_sql(term_table_name: str) -> str:
     '''Returns a string of SQL to create or replace a view of Pure-eligible graduate student program data using the given student term table name.
 
     Args:
@@ -260,13 +260,14 @@ WHERE stix.level2 IN ('GRAD','PRFL')
 ORDER BY stix.emplid
     '''
 
-def update_pure_eligible_graduate_program_view(cursor : cx_Oracle.Cursor, term_table_name : str = None) -> None:
+def update_pure_eligible_graduate_program_view(conn: oracledb.Connection, term_table_name: str = None) -> None:
     '''Creates or replaces a view of Pure-eligible grad student program data.
 
     Args:
-        cursor: A database connection with access to the OIT Legacy Data Warehouse.
+        conn: A database connection with access to the OIT Legacy Data Warehouse.
         term_table_name: The name of a student term table. Default: the latest student term table name.
     '''
 
-    term_table_name = latest_term_table_name(cursor) if term_table_name is None else term_table_name
+    term_table_name = latest_term_table_name(conn) if term_table_name is None else term_table_name
+    cursor = conn.cursor()
     cursor.execute(pure_eligible_graduate_program_view_sql(term_table_name))

@@ -2,6 +2,8 @@ import dotenv_switch.auto
 
 import datetime
 import oracledb
+
+from pydantic import ValidationError
 import pytest
 
 from experts_dw import db
@@ -11,6 +13,7 @@ from experts_dw.oracledb_helpers import \
     select_list_of_dicts, \
     select_keyed_lists_of_dicts, \
     select_unique_essential_dict, \
+    refresh_materialized_views_params_string, \
     InvalidKeyColumn, \
     NonexistentUniqueEssentialResult, \
     MultipleUniqueEssentialResults
@@ -165,3 +168,45 @@ def test_select_unique_essential_dict(conn):
             'SELECT * FROM pure_json_collection_meta WHERE api_name=:api_name',
             {'api_name': 'persons'},
         )
+
+def test_refresh_materialized_views_params_string():
+    assert(
+        refresh_materialized_views_params_string('umn_dept_pure_org_mvw')
+        == 
+        "list => 'umn_dept_pure_org_mvw', method => 'C'"
+    )
+    assert(
+        refresh_materialized_views_params_string(
+            ['umn_dept_pure_org_mvw','some_other_mvw'],
+            method='F',
+        )
+        == 
+        "list => 'umn_dept_pure_org_mvw, some_other_mvw', method => 'F'"
+    )
+    assert(
+        refresh_materialized_views_params_string(
+            ['umn_dept_pure_org_mvw','some_other_mvw'],
+            method='F',
+            # boolean params, output values should be either TRUE or FALSE:
+            nested=True,
+            atomic_refresh=1,
+            # binary integer params, output values should be either 0 or 1:
+            heap_size=0,
+            parallelism=None,
+            purge_option='Yes',
+        )
+        == 
+        "list => 'umn_dept_pure_org_mvw, some_other_mvw', method => 'F', nested => TRUE, atomic_refresh => TRUE, heap_size => 0, parallelism => 0, purge_option => 1"
+    )
+    with pytest.raises(ValidationError):
+        refresh_materialized_views_params_string()
+
+    with pytest.raises(ValidationError):
+        refresh_materialized_views_params_string([])
+
+    with pytest.raises(ValidationError):
+        refresh_materialized_views_params_string({})
+
+    with pytest.raises(ValidationError):
+        refresh_materialized_views_params_string(method='F')
+

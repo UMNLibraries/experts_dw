@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import cx_Oracle
+import oracledb
 import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,6 +16,8 @@ default_db_name = 'hotel'
 def url(db_name=default_db_name):
     # db_name must be the generic part of the service name,
     # without the (tst|prd).oit suffix, e.g. 'dwe' or 'hotel'.
+    # Not using the following yet because it requires sqlalchemy >= 2.0:
+    #url = 'oracle+oracledb://{}:"{}"@{}:{}/?service_name={}'.format(
     url = 'oracle+cx_oracle://{}:"{}"@{}:{}/?service_name={}'.format(
         os.environ.get('EXPERTS_DB_USER'),
         os.environ.get('EXPERTS_DB_PASS'),
@@ -28,6 +31,18 @@ def engine(db_name=default_db_name):
     return create_engine(
         url(db_name),
         max_identifier_length=128
+    )
+
+@contextmanager
+def oracledb_connection():
+    # Note that this approach to making a connection should not
+    # require a tnsnames.ora config file.
+    yield oracledb.connect(
+        user=os.environ.get('EXPERTS_DB_USER'),
+        password=os.environ.get('EXPERTS_DB_PASS'),
+        host=os.environ.get('EXPERTS_DB_HOSTNAME'),
+        port=os.environ.get('EXPERTS_DB_PORT'),
+        service_name=os.environ.get('EXPERTS_DB_SERVICE_NAME'),
     )
 
 @contextmanager

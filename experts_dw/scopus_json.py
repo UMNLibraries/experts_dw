@@ -1,38 +1,35 @@
 from datetime import datetime
-import functools
-import json
-from typing import Any, Callable, Iterable, MutableMapping, Tuple, TypeVar, cast
+from typing import Iterable, Mapping
 
-import cx_Oracle
+import oracledb
 
 from experts_dw import db, pure_json_collection_meta
-from experts_dw.cx_oracle_helpers import select_list_of_scalars
+from experts_dw.oracledb_helpers import select_scalar, select_list_of_scalars
 from experts_dw.exceptions import ExpertsDwException
 from experts_dw.scopus_json_collection_meta import CollectionMeta
 
 def document_exists(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    scopus_id:str,
-    meta:CollectionMeta,
-    staging:bool=False
+    scopus_id: str,
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     collection_table_name = meta.staging_table_name if staging else meta.canonical_table_name
-    cursor.execute(
+    count = select_scalar(
+        conn,
         f'SELECT count(*) FROM {collection_table_name} WHERE scopus_id = :scopus_id',
-        {'scopus_id': scopus_id}
+        {'scopus_id': scopus_id},
     )
-    document_count = cursor.fetchone()[0] # Result will be a tuple
-    if document_count > 0:
+    if count > 0:
         return True
     else:
         return False
 
 def insert_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta,
-    staging:bool=False
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     collection_table_name = meta.staging_table_name if staging else meta.canonical_table_name
     primary_key_column_names = 'scopus_id'
@@ -61,37 +58,36 @@ def insert_sql(
     '''
 
 def insert_document(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    document:MutableMapping,
-    meta:CollectionMeta,
-    staging:bool=False
+    document: Mapping,
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     sql = insert_sql(
-        cursor,
         meta=meta,
         staging=staging
     )
+    cursor = conn.cursor()
     cursor.execute(sql, document)
 
 def insert_documents(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    documents:list[MutableMapping],
-    meta:CollectionMeta,
-    staging:bool=False
+    documents: list[Mapping],
+    meta: CollectionMeta,
+    staging: bool = False,
 ):
     sql = insert_sql(
-        cursor,
         meta=meta,
         staging=staging
     )
+    cursor = conn.cursor()
     cursor.executemany(sql, documents)
 
 def delete_scopus_ids_for_downloaded_records_from_to_download_list_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         DELETE
@@ -115,27 +111,27 @@ def delete_scopus_ids_for_downloaded_records_from_to_download_list_sql(
     '''
 
 def delete_scopus_ids_for_downloaded_records_from_to_download_list(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = delete_scopus_ids_for_downloaded_records_from_to_download_list_sql(
-        cursor,
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def truncate_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
+    cursor = conn.cursor()
     cursor.execute(f'TRUNCATE TABLE {meta.staging_table_name}')
 
 def merge_documents_from_staging_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         MERGE INTO {meta.canonical_table_name} canonical
@@ -160,51 +156,44 @@ def merge_documents_from_staging_sql(
     '''
 
 def merge_documents_from_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     sql = merge_documents_from_staging_sql(
-        cursor,
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def load_documents_from_staging(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
-    connection = cursor.connection
-    connection.begin()
-
+    conn.begin()
     try:
         merge_documents_from_staging(
-            cursor,
+            conn,
             meta=meta,
         )
-
         delete_scopus_ids_for_downloaded_records_from_to_download_list(
-            cursor,
+            conn,
             meta=meta,
         )
-
         truncate_staging(
-            cursor,
+            conn,
             meta=meta,
         )
-
     except Exception as e:
-        connection.rollback()
+        conn.rollback()
         raise e
-
-    connection.commit()
+    conn.commit()
 
 def delete_documents_matching_scopus_ids_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    scopus_ids:list[str],
-    meta:CollectionMeta,
+    scopus_ids: list[str],
+    meta: CollectionMeta,
     # Should we support this for staging tables, too?
 ):
     bind_vars = ','.join(f':{i}' for i in range(len(scopus_ids)))
@@ -214,23 +203,22 @@ def delete_documents_matching_scopus_ids_sql(
     '''
 
 def delete_documents_matching_scopus_ids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    scopus_ids:list[str],
-    meta:CollectionMeta,
+    scopus_ids: list[str],
+    meta: CollectionMeta,
     # Should we support this for staging tables, too?
 ):
     sql = delete_documents_matching_scopus_ids_sql(
-        cursor,
         scopus_ids=scopus_ids,
         meta=meta,
     )
+    cursor = conn.cursor()
     cursor.execute(sql, scopus_ids)
 
 def insert_defunct_scopus_ids_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         INSERT /*+ ignore_row_on_dupkey_index({meta.defunct_table_name}(scopus_id)) */
@@ -245,14 +233,14 @@ def insert_defunct_scopus_ids_sql(
     '''
 
 def insert_defunct_scopus_ids(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    scopus_ids:Iterable[str],
-    meta:CollectionMeta,
+    scopus_ids: Iterable[str],
+    meta: CollectionMeta,
 ):
+    cursor = conn.cursor()
     cursor.executemany(
         insert_defunct_scopus_ids_sql(
-            cursor,
             meta=meta,
         ),
         [
@@ -265,19 +253,18 @@ def insert_defunct_scopus_ids(
     )
 
 def scopus_ids_to_download(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return select_list_of_scalars(
-        cursor,
+        conn,
         f'SELECT scopus_id FROM {meta.to_download_table_name}'
     )
 
 def insert_scopus_ids_to_download_sql(
-    cursor:cx_Oracle.Cursor,
     *,
-    meta:CollectionMeta,
+    meta: CollectionMeta,
 ):
     return f'''
         INSERT /*+ ignore_row_on_dupkey_index({meta.to_download_table_name}(scopus_id)) */
@@ -292,14 +279,14 @@ def insert_scopus_ids_to_download_sql(
     '''
 
 def insert_scopus_ids_to_download(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    scopus_ids:Iterable[str],
-    meta:CollectionMeta,
+    scopus_ids: Iterable[str],
+    meta: CollectionMeta,
 ):
+    cursor = conn.cursor()
     cursor.executemany(
         insert_scopus_ids_to_download_sql(
-            cursor,
             meta=meta,
         ),
         [
@@ -312,14 +299,13 @@ def insert_scopus_ids_to_download(
     )
 
 def update_abstract_to_download_sql(
-    cursor:cx_Oracle.Cursor,
     *,
     # Maybe create something like the following, to make the types more specific?
     #abstract_meta:AbstractCollectionMeta,
-    abstract_meta:CollectionMeta,
-    citation_meta:CollectionMeta,
-    pure_ro_meta:pure_json_collection_meta.CollectionMeta,
-    past_months_limit:int=36, # Past 36 months, 3 years is our default reporting window
+    abstract_meta: CollectionMeta,
+    citation_meta: CollectionMeta,
+    pure_ro_meta: pure_json_collection_meta.CollectionMeta,
+    past_months_limit: int=36, # Past 36 months, 3 years is our default reporting window
 ):
     return f'''
         MERGE INTO {abstract_meta.to_download_table_name} to_download
@@ -369,30 +355,29 @@ def update_abstract_to_download_sql(
     '''
 
 def update_abstract_to_download(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    abstract_meta:CollectionMeta,
-    citation_meta:CollectionMeta,
-    pure_ro_meta:pure_json_collection_meta.CollectionMeta,
-    past_months_limit:int=36, # Past 36 months, 3 years is our default reporting window
+    abstract_meta: CollectionMeta,
+    citation_meta: CollectionMeta,
+    pure_ro_meta: pure_json_collection_meta.CollectionMeta,
+    past_months_limit: int=36, # Past 36 months, 3 years is our default reporting window
 ):
     sql = update_abstract_to_download_sql(
-        cursor,
         abstract_meta=abstract_meta,
         citation_meta=citation_meta,
         pure_ro_meta=pure_ro_meta,
         past_months_limit=past_months_limit,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def update_citation_to_download_sql(
-    cursor:cx_Oracle.Cursor,
     *,
     # Maybe create something like the following, to make the types more specific?
     #abstract_meta:AbstractCollectionMeta,
-    abstract_meta:CollectionMeta,
-    citation_meta:CollectionMeta,
-    past_months_limit:int=36, # Past 36 months, 3 years is our default reporting window
+    abstract_meta: CollectionMeta,
+    citation_meta: CollectionMeta,
+    past_months_limit: int=36, # Past 36 months, 3 years is our default reporting window
 ):
     return f'''
         MERGE INTO {citation_meta.to_download_table_name} to_download
@@ -430,33 +415,34 @@ def update_citation_to_download_sql(
     '''
 
 def update_citation_to_download(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
-    abstract_meta:CollectionMeta,
-    citation_meta:CollectionMeta,
-    past_months_limit:int=36, # Past 36 months, 3 years is our default reporting window
+    abstract_meta: CollectionMeta,
+    citation_meta: CollectionMeta,
+    past_months_limit: int=36, # Past 36 months, 3 years is our default reporting window
 ):
     sql = update_citation_to_download_sql(
-        cursor,
         abstract_meta=abstract_meta,
         citation_meta=citation_meta,
         past_months_limit=past_months_limit,
     )
+    cursor = conn.cursor()
     cursor.execute(sql)
 
 def refresh_and_compile_materialized_view(
-    cursor:cx_Oracle.Cursor,
-    view_name:str,
+    conn: oracledb.Connection,
+    view_name: str,
 ):
+    cursor = conn.cursor()
     cursor.execute(f"BEGIN DBMS_MVIEW.REFRESH('{view_name}', 'C'); END;")
     cursor.execute(f"ALTER MATERIALIZED VIEW {view_name} COMPILE")
 
 def refresh_and_compile_collections_analysis_authored(
-    cursor:cx_Oracle.Cursor
+    conn: oracledb.Connection
 ):
-    refresh_and_compile_materialized_view(cursor, 'collections_analysis_authored_mvw')
+    refresh_and_compile_materialized_view(conn, 'collections_analysis_authored_mvw')
 
 def refresh_and_compile_collections_analysis_cited(
-    cursor:cx_Oracle.Cursor
+    conn: oracledb.Connection
 ):
-    refresh_and_compile_materialized_view(cursor, 'collections_analysis_cited_mvw')
+    refresh_and_compile_materialized_view(conn, 'collections_analysis_cited_mvw')

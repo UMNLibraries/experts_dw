@@ -1,9 +1,9 @@
 from attrs import field, frozen, validators
 
-import cx_Oracle
+import oracledb
 
 from experts_dw import db
-from experts_dw.cx_oracle_helpers import \
+from experts_dw.oracledb_helpers import \
     select_unique_essential_dict, \
     NonexistentUniqueEssentialResult, \
     MultipleUniqueEssentialResults
@@ -11,7 +11,7 @@ from experts_dw.exceptions import ExpertsDwException
 
 class InvalidCollectionLocalName(ValueError, ExpertsDwException):
     '''Raised when a local collection name is invalid.'''
-    def __init__(self, *args, local_name, **kwargs):
+    def __init__(self, *args, local_name: str, **kwargs):
         super().__init__(
             f'Invalid local_name "{local_name}"',
             *args,
@@ -20,7 +20,7 @@ class InvalidCollectionLocalName(ValueError, ExpertsDwException):
 
 class InvalidCollectionApiName(ValueError, ExpertsDwException):
     '''Raised when a Scopus API collection name is invalid.'''
-    def __init__(self, *args, api_name, **kwargs):
+    def __init__(self, *args, api_name: str, **kwargs):
         super().__init__(
             f'Invalid api_name "{api_name}"',
             *args,
@@ -29,7 +29,7 @@ class InvalidCollectionApiName(ValueError, ExpertsDwException):
 
 class InvalidCollectionSchemaRecordName(ValueError, ExpertsDwException):
     '''Raised when a Scopus API schema record name is invalid.'''
-    def __init__(self, *args, schema_record_name, **kwargs):
+    def __init__(self, *args, schema_record_name: str, **kwargs):
         super().__init__(
             f'Invalid schema_record_name "{schema_record_name}"',
             *args,
@@ -59,13 +59,13 @@ class CollectionMeta:
         object.__setattr__(self,'to_download_table_name', f'scopus_{self.local_name}_to_download')
 
 def get_collection_meta_by_local_name(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
     local_name:str,
 ):
     try:
         meta = select_unique_essential_dict(
-            cursor,
+            conn,
             'SELECT * FROM scopus_json_collection_meta WHERE local_name = :local_name',
             {'local_name': local_name}
         )
@@ -80,13 +80,13 @@ def get_collection_meta_by_local_name(
     return CollectionMeta(**meta_lc)
 
 def get_collection_meta_by_api_name(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
     api_name:str,
 ):
     try:
         meta = select_unique_essential_dict(
-            cursor,
+            conn,
             'SELECT * FROM scopus_json_collection_meta WHERE api_name = :api_name',
             {'api_name': api_name}
         )
@@ -101,13 +101,13 @@ def get_collection_meta_by_api_name(
     return CollectionMeta(**meta_lc)
 
 def get_collection_meta_by_schema_record_name(
-    cursor:cx_Oracle.Cursor,
+    conn: oracledb.Connection,
     *,
     schema_record_name:str,
 ):
     try:
         meta = select_unique_essential_dict(
-            cursor,
+            conn,
             'SELECT * FROM scopus_json_collection_meta WHERE schema_record_name = :schema_record_name',
             {'schema_record_name': schema_record_name}
         )

@@ -31,3 +31,12 @@ def test_cx_oracle_connection():
             "SELECT COUNT(*) FROM umn_dept_pure_org_mvw"
         )
         assert result
+
+def test_oracledb_connection():
+    with db.oracledb_connection() as conn:
+        # Execute sql to test that we have a connection and get results
+        cursor = conn.cursor()
+        result = cursor.execute(
+            "SELECT COUNT(*) FROM umn_dept_pure_org_mvw"
+        )
+        assert result

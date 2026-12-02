@@ -1,7 +1,7 @@
 # Experts Raw SQL as Strings
 # Used in OIT to EDW Process
 # String names were formerly descriptive function names in pugsql (removed)
-# Process now uses experts_dw db module with cx_oracle
+# Process now uses experts_dw db module with oracledb
 # March 2022
 
 count_pure_eligible_persons_in_dept = """
